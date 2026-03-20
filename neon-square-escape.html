@@ -1,0 +1,588 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>霓虹方块大逃亡 (Neon Square Escape)</title>
+    <style>
+        * {
+            margin: 0;
+            padding: 0;
+            box-sizing: border-box;
+        }
+        body {
+            display: flex;
+            justify-content: center;
+            align-items: center;
+            min-height: 100vh;
+            background: #0a0a0f;
+            overflow: hidden;
+        }
+        canvas {
+            display: block;
+            border: 2px solid #00ffff;
+            box-shadow: 0 0 20px #00ffff, 0 0 40px #00ffff;
+        }
+    </style>
+</head>
+<body>
+    <canvas id="gameCanvas"></canvas>
+    <script>
+        // ========================================
+        // 霓虹方块大逃亡 (Neon Square Escape)
+        // 纯原生 HTML5 Canvas + JavaScript 游戏
+        // ========================================
+
+        // ========================================
+        // 【输入处理类】
+        // 处理键盘输入，支持箭头键和WASD
+        // ========================================
+        class InputHandler {
+            constructor() {
+                this.keys = {
+                    up: false,
+                    down: false,
+                    left: false,
+                    right: false
+                };
+                this.setupEventListeners();
+            }
+
+            setupEventListeners() {
+                document.addEventListener('keydown', (e) => {
+                    switch(e.code) {
+                        case 'ArrowUp':
+                        case 'KeyW':
+                            this.keys.up = true;
+                            break;
+                        case 'ArrowDown':
+                        case 'KeyS':
+                            this.keys.down = true;
+                            break;
+                        case 'ArrowLeft':
+                        case 'KeyA':
+                            this.keys.left = true;
+                            break;
+                        case 'ArrowRight':
+                        case 'KeyD':
+                            this.keys.right = true;
+                            break;
+                    }
+                });
+
+                document.addEventListener('keyup', (e) => {
+                    switch(e.code) {
+                        case 'ArrowUp':
+                        case 'KeyW':
+                            this.keys.up = false;
+                            break;
+                        case 'ArrowDown':
+                        case 'KeyS':
+                            this.keys.down = false;
+                            break;
+                        case 'ArrowLeft':
+                        case 'KeyA':
+                            this.keys.left = false;
+                            break;
+                        case 'ArrowRight':
+                        case 'KeyD':
+                            this.keys.right = false;
+                            break;
+                    }
+                });
+            }
+
+            reset() {
+                this.keys.up = false;
+                this.keys.down = false;
+                this.keys.left = false;
+                this.keys.right = false;
+            }
+        }
+
+        // ========================================
+        // 【实体基类】
+        // 玩家和敌人的基类，包含位置、速度、尺寸等属性
+        // ========================================
+        class Entity {
+            constructor(x, y, size, color) {
+                this.x = x;
+                this.y = y;
+                this.size = size;
+                this.color = color;
+                this.vx = 0;
+                this.vy = 0;
+            }
+
+            // 获取AABB包围盒边界
+            getBounds() {
+                return {
+                    left: this.x,
+                    right: this.x + this.size,
+                    top: this.y,
+                    bottom: this.y + this.size
+                };
+            }
+
+            // 更新实体位置
+            update(dt) {
+                this.x += this.vx * dt;
+                this.y += this.vy * dt;
+            }
+
+            // 绘制实体（带霓虹发光效果）
+            draw(ctx) {
+                ctx.save();
+                // 设置霓虹发光效果
+                ctx.shadowColor = this.color;
+                ctx.shadowBlur = 20;
+                ctx.fillStyle = this.color;
+                ctx.fillRect(this.x, this.y, this.size, this.size);
+                
+                // 绘制内部高亮
+                ctx.shadowBlur = 10;
+                ctx.fillStyle = this.lightenColor(this.color, 30);
+                ctx.fillRect(this.x + 4, this.y + 4, this.size - 8, this.size - 8);
+                ctx.restore();
+            }
+
+            // 颜色变亮处理
+            lightenColor(color, percent) {
+                const num = parseInt(color.replace('#', ''), 16);
+                const amt = Math.round(2.55 * percent);
+                const R = Math.min(255, (num >> 16) + amt);
+                const G = Math.min(255, ((num >> 8) & 0x00FF) + amt);
+                const B = Math.min(255, (num & 0x0000FF) + amt);
+                return '#' + (0x1000000 + R * 0x10000 + G * 0x100 + B).toString(16).slice(1);
+            }
+        }
+
+        // ========================================
+        // 【玩家类】
+        // 继承自Entity，添加玩家特定的移动逻辑
+        // ========================================
+        class Player extends Entity {
+            constructor(x, y) {
+                super(x, y, 30, '#00ffff'); // 青色方块
+                this.speed = 300; // 移动速度（像素/秒）
+            }
+
+            // 根据输入更新玩家速度
+            handleInput(input) {
+                this.vx = 0;
+                this.vy = 0;
+
+                if (input.keys.left) this.vx = -this.speed;
+                if (input.keys.right) this.vx = this.speed;
+                if (input.keys.up) this.vy = -this.speed;
+                if (input.keys.down) this.vy = this.speed;
+
+                // 对角线移动时归一化速度，避免移动过快
+                if (this.vx !== 0 && this.vy !== 0) {
+                    const factor = 1 / Math.sqrt(2);
+                    this.vx *= factor;
+                    this.vy *= factor;
+                }
+            }
+
+            // 限制玩家在画布范围内
+            constrainToCanvas(canvasWidth, canvasHeight) {
+                if (this.x < 0) this.x = 0;
+                if (this.x + this.size > canvasWidth) this.x = canvasWidth - this.size;
+                if (this.y < 0) this.y = 0;
+                if (this.y + this.size > canvasHeight) this.y = canvasHeight - this.size;
+            }
+        }
+
+        // ========================================
+        // 【敌人类】
+        // 继承自Entity，实现追踪玩家的AI逻辑
+        // ========================================
+        class Enemy extends Entity {
+            constructor(x, y) {
+                super(x, y, 25, '#ff0040'); // 红色方块
+                this.speed = 80 + Math.random() * 40; // 随机速度增加变化性
+            }
+
+            // 追踪玩家逻辑
+            chasePlayer(player) {
+                // 计算敌人中心到玩家中心的方向向量
+                const dx = (player.x + player.size / 2) - (this.x + this.size / 2);
+                const dy = (player.y + player.size / 2) - (this.y + this.size / 2);
+                const distance = Math.sqrt(dx * dx + dy * dy);
+
+                // 归一化方向向量并设置速度
+                if (distance > 0) {
+                    this.vx = (dx / distance) * this.speed;
+                    this.vy = (dy / distance) * this.speed;
+                }
+            }
+        }
+
+        // ========================================
+        // 【游戏状态枚举】
+        // 定义有限状态机的三种状态
+        // ========================================
+        const GameState = {
+            MENU: 'MENU',           // 主菜单状态
+            PLAYING: 'PLAYING',     // 游戏进行中状态
+            GAME_OVER: 'GAME_OVER'  // 游戏结束状态
+        };
+
+        // ========================================
+        // 【游戏主类】
+        // 管理全局状态、游戏循环、碰撞检测、渲染
+        // ========================================
+        class Game {
+            constructor() {
+                // 获取Canvas元素并设置尺寸
+                this.canvas = document.getElementById('gameCanvas');
+                this.ctx = this.canvas.getContext('2d');
+                this.canvas.width = 800;
+                this.canvas.height = 600;
+
+                // 初始化游戏状态
+                this.state = GameState.MENU;
+                this.score = 0;
+                this.highScore = 0;
+
+                // 初始化玩家
+                this.player = new Player(
+                    this.canvas.width / 2 - 15,
+                    this.canvas.height / 2 - 15
+                );
+
+                // 敌人数组
+                this.enemies = [];
+
+                // 输入处理器
+                this.input = new InputHandler();
+
+                // 敌人生成计时器
+                this.enemySpawnTimer = 0;
+                this.enemySpawnInterval = 2; // 初始每2秒生成一个敌人
+
+                // 时间追踪
+                this.lastTime = 0;
+
+                // 绑定空格键事件
+                this.setupSpaceKey();
+
+                // 启动游戏循环
+                this.gameLoop(0);
+            }
+
+            // ========================================
+            // 【状态机】空格键事件处理
+            // 根据当前状态执行不同的状态切换
+            // ========================================
+            setupSpaceKey() {
+                document.addEventListener('keydown', (e) => {
+                    if (e.code === 'Space') {
+                        switch(this.state) {
+                            case GameState.MENU:
+                                // 从菜单状态切换到游戏进行中状态
+                                this.state = GameState.PLAYING;
+                                this.startGame();
+                                break;
+                            case GameState.GAME_OVER:
+                                // 从游戏结束状态切换到游戏进行中状态（重新开始）
+                                this.state = GameState.PLAYING;
+                                this.startGame();
+                                break;
+                        }
+                    }
+                });
+            }
+
+            // 初始化/重置游戏
+            startGame() {
+                // 重置玩家位置
+                this.player.x = this.canvas.width / 2 - this.player.size / 2;
+                this.player.y = this.canvas.height / 2 - this.player.size / 2;
+
+                // 清空敌人
+                this.enemies = [];
+
+                // 重置分数
+                this.score = 0;
+
+                // 重置敌人生成计时器
+                this.enemySpawnTimer = 0;
+                this.enemySpawnInterval = 2;
+
+                // 重置输入状态
+                this.input.reset();
+            }
+
+            // ========================================
+            // 【游戏循环】核心主循环
+            // 使用requestAnimationFrame驱动，基于Delta Time更新
+            // ========================================
+            gameLoop(currentTime) {
+                // 计算时间增量（Delta Time），单位为秒
+                const dt = (currentTime - this.lastTime) / 1000;
+                this.lastTime = currentTime;
+
+                // 清屏
+                this.clearScreen();
+
+                // 根据当前状态执行不同的逻辑
+                switch(this.state) {
+                    case GameState.MENU:
+                        this.drawMenu();
+                        break;
+                    case GameState.PLAYING:
+                        this.update(dt);  // 逻辑更新
+                        this.draw();      // 渲染绘制
+                        break;
+                    case GameState.GAME_OVER:
+                        this.drawGameOver();
+                        break;
+                }
+
+                // 继续下一帧
+                requestAnimationFrame((time) => this.gameLoop(time));
+            }
+
+            // ========================================
+            // 【更新逻辑】update(dt)
+            // 处理所有游戏逻辑计算，与渲染分离
+            // ========================================
+            update(dt) {
+                // 更新玩家
+                this.player.handleInput(this.input);
+                this.player.update(dt);
+                this.player.constrainToCanvas(this.canvas.width, this.canvas.height);
+
+                // 更新敌人
+                for (const enemy of this.enemies) {
+                    enemy.chasePlayer(this.player);
+                    enemy.update(dt);
+                }
+
+                // ========================================
+                // 【碰撞检测】AABB算法
+                // 检测玩家与所有敌人是否发生碰撞
+                // ========================================
+                for (const enemy of this.enemies) {
+                    if (this.checkAABBCollision(this.player, enemy)) {
+                        // 碰撞发生，切换到游戏结束状态
+                        this.state = GameState.GAME_OVER;
+                        if (this.score > this.highScore) {
+                            this.highScore = this.score;
+                        }
+                        return;
+                    }
+                }
+
+                // 更新分数（每秒增加10分）
+                this.score += 10 * dt;
+
+                // 敌人生成逻辑
+                this.enemySpawnTimer += dt;
+                if (this.enemySpawnTimer >= this.enemySpawnInterval) {
+                    this.spawnEnemy();
+                    this.enemySpawnTimer = 0;
+                    // 随着时间推移，加快敌人生成速度
+                    this.enemySpawnInterval = Math.max(0.5, this.enemySpawnInterval - 0.05);
+                }
+            }
+
+            // ========================================
+            // 【碰撞检测】AABB碰撞检测算法实现
+            // 检测两个矩形是否重叠
+            // ========================================
+            checkAABBCollision(entityA, entityB) {
+                const boundsA = entityA.getBounds();
+                const boundsB = entityB.getBounds();
+
+                // AABB碰撞检测原理：
+                // 如果两个矩形在X轴或Y轴上没有重叠，则它们不碰撞
+                // 只有当两个轴上都有重叠时，才发生碰撞
+                return (
+                    boundsA.left < boundsB.right &&   // A的左边在B的右边左边
+                    boundsA.right > boundsB.left &&   // A的右边在B的左边右边
+                    boundsA.top < boundsB.bottom &&   // A的上边在B的下边上边
+                    boundsA.bottom > boundsB.top      // A的下边在B的上边下边
+                );
+            }
+
+            // 在屏幕边缘生成敌人
+            spawnEnemy() {
+                const side = Math.floor(Math.random() * 4); // 0:上 1:右 2:下 3:左
+                let x, y;
+
+                switch(side) {
+                    case 0: // 上边
+                        x = Math.random() * this.canvas.width;
+                        y = -25;
+                        break;
+                    case 1: // 右边
+                        x = this.canvas.width;
+                        y = Math.random() * this.canvas.height;
+                        break;
+                    case 2: // 下边
+                        x = Math.random() * this.canvas.width;
+                        y = this.canvas.height;
+                        break;
+                    case 3: // 左边
+                        x = -25;
+                        y = Math.random() * this.canvas.height;
+                        break;
+                }
+
+                this.enemies.push(new Enemy(x, y));
+            }
+
+            // ========================================
+            // 【渲染系统】清屏
+            // ========================================
+            clearScreen() {
+                // 深色背景
+                this.ctx.fillStyle = '#0a0a1a';
+                this.ctx.fillRect(0, 0, this.canvas.width, this.canvas.height);
+
+                // 绘制网格背景增加视觉效果
+                this.drawGrid();
+            }
+
+            // 绘制背景网格
+            drawGrid() {
+                this.ctx.strokeStyle = 'rgba(0, 255, 255, 0.05)';
+                this.ctx.lineWidth = 1;
+
+                const gridSize = 40;
+                for (let x = 0; x < this.canvas.width; x += gridSize) {
+                    this.ctx.beginPath();
+                    this.ctx.moveTo(x, 0);
+                    this.ctx.lineTo(x, this.canvas.height);
+                    this.ctx.stroke();
+                }
+                for (let y = 0; y < this.canvas.height; y += gridSize) {
+                    this.ctx.beginPath();
+                    this.ctx.moveTo(0, y);
+                    this.ctx.lineTo(this.canvas.width, y);
+                    this.ctx.stroke();
+                }
+            }
+
+            // ========================================
+            // 【渲染系统】绘制游戏进行中的画面
+            // ========================================
+            draw() {
+                // 绘制玩家
+                this.player.draw(this.ctx);
+
+                // 绘制所有敌人
+                for (const enemy of this.enemies) {
+                    enemy.draw(this.ctx);
+                }
+
+                // 绘制UI（分数）
+                this.drawUI();
+            }
+
+            // 绘制UI元素
+            drawUI() {
+                this.ctx.save();
+                this.ctx.shadowColor = '#00ffff';
+                this.ctx.shadowBlur = 10;
+                this.ctx.fillStyle = '#00ffff';
+                this.ctx.font = 'bold 24px monospace';
+                this.ctx.textAlign = 'left';
+                this.ctx.fillText(`分数: ${Math.floor(this.score)}`, 20, 40);
+                this.ctx.restore();
+            }
+
+            // ========================================
+            // 【渲染系统】绘制主菜单
+            // ========================================
+            drawMenu() {
+                // 绘制标题
+                this.ctx.save();
+                this.ctx.shadowColor = '#00ffff';
+                this.ctx.shadowBlur = 30;
+                this.ctx.fillStyle = '#00ffff';
+                this.ctx.font = 'bold 48px monospace';
+                this.ctx.textAlign = 'center';
+                this.ctx.fillText('霓虹方块大逃亡', this.canvas.width / 2, this.canvas.height / 2 - 60);
+
+                // 绘制副标题
+                this.ctx.shadowBlur = 15;
+                this.ctx.font = 'bold 24px monospace';
+                this.ctx.fillStyle = '#ff00ff';
+                this.ctx.shadowColor = '#ff00ff';
+                this.ctx.fillText('Neon Square Escape', this.canvas.width / 2, this.canvas.height / 2 - 20);
+
+                // 绘制开始提示（闪烁效果）
+                const alpha = 0.5 + 0.5 * Math.sin(Date.now() / 300);
+                this.ctx.globalAlpha = alpha;
+                this.ctx.shadowColor = '#ffffff';
+                this.ctx.shadowBlur = 10;
+                this.ctx.fillStyle = '#ffffff';
+                this.ctx.font = '20px monospace';
+                this.ctx.fillText('按 [空格键] 开始游戏', this.canvas.width / 2, this.canvas.height / 2 + 40);
+
+                // 绘制操作说明
+                this.ctx.globalAlpha = 0.7;
+                this.ctx.font = '16px monospace';
+                this.ctx.fillText('使用 ↑↓←→ 或 WASD 移动', this.canvas.width / 2, this.canvas.height / 2 + 100);
+                this.ctx.fillText('躲避红色方块，存活越久分数越高！', this.canvas.width / 2, this.canvas.height / 2 + 130);
+
+                this.ctx.restore();
+            }
+
+            // ========================================
+            // 【渲染系统】绘制游戏结束界面
+            // ========================================
+            drawGameOver() {
+                // 半透明遮罩
+                this.ctx.fillStyle = 'rgba(0, 0, 0, 0.7)';
+                this.ctx.fillRect(0, 0, this.canvas.width, this.canvas.height);
+
+                // 绘制游戏结束文字
+                this.ctx.save();
+                this.ctx.shadowColor = '#ff0040';
+                this.ctx.shadowBlur = 30;
+                this.ctx.fillStyle = '#ff0040';
+                this.ctx.font = 'bold 56px monospace';
+                this.ctx.textAlign = 'center';
+                this.ctx.fillText('游戏结束', this.canvas.width / 2, this.canvas.height / 2 - 60);
+
+                // 绘制最终得分
+                this.ctx.shadowColor = '#00ffff';
+                this.ctx.shadowBlur = 15;
+                this.ctx.fillStyle = '#00ffff';
+                this.ctx.font = 'bold 32px monospace';
+                this.ctx.fillText(`最终得分: ${Math.floor(this.score)}`, this.canvas.width / 2, this.canvas.height / 2);
+
+                // 绘制最高分
+                this.ctx.shadowColor = '#ffff00';
+                this.ctx.shadowBlur = 10;
+                this.ctx.fillStyle = '#ffff00';
+                this.ctx.font = '24px monospace';
+                this.ctx.fillText(`最高分: ${Math.floor(this.highScore)}`, this.canvas.width / 2, this.canvas.height / 2 + 40);
+
+                // 绘制重试提示（闪烁效果）
+                const alpha = 0.5 + 0.5 * Math.sin(Date.now() / 300);
+                this.ctx.globalAlpha = alpha;
+                this.ctx.shadowColor = '#ffffff';
+                this.ctx.shadowBlur = 10;
+                this.ctx.fillStyle = '#ffffff';
+                this.ctx.font = '20px monospace';
+                this.ctx.fillText('按 [空格键] 重新开始', this.canvas.width / 2, this.canvas.height / 2 + 100);
+
+                this.ctx.restore();
+            }
+        }
+
+        // ========================================
+        // 页面加载完成后初始化游戏
+        // ========================================
+        window.addEventListener('load', () => {
+            new Game();
+        });
+    </script>
+</body>
+</html>
